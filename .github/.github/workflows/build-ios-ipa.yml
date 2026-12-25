@@ -1,0 +1,164 @@
+name: Build iOS IPA (Magic V2Ray)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gomobile_targets:
+        description: "Gomobile targets (ios for device .ipa, or ios,iossimulator)"
+        required: false
+        default: "ios"
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-ipa:
+    name: Build iOS IPA on macOS
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate MagicV2Ray-iOS directory
+        run: |
+          if [ -d "MagicV2Ray-iOS" ] && [ -f "MagicV2Ray-iOS/project.yml" ]; then
+            echo "PROJ_DIR=MagicV2Ray-iOS" >> "$GITHUB_ENV"
+          elif [ -f "project.yml" ]; then
+            echo "PROJ_DIR=." >> "$GITHUB_ENV"
+          else
+            echo "Error: project.yml not found" >&2
+            exit 1
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build LibXray.xcframework and run Go tests
+        env:
+          GOMOBILE_TARGETS: ${{ github.event.inputs.gomobile_targets || 'ios' }}
+        run: |
+          chmod +x "$PROJ_DIR/scripts/build_core.sh" "$PROJ_DIR/scripts/generate_project.sh"
+          bash "$PROJ_DIR/scripts/build_core.sh"
+
+      - name: Generate Xcode project
+        run: |
+          cd "$PROJ_DIR"
+          xcodegen generate
+
+      - name: Build signed IPA (if Apple signing secrets provided)
+        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && secrets.PROVISIONING_PROFILE_APP_BASE64 != '' && secrets.PROVISIONING_PROFILE_TUNNEL_BASE64 != '' }}
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          PROVISIONING_PROFILE_APP_BASE64: ${{ secrets.PROVISIONING_PROFILE_APP_BASE64 }}
+          PROVISIONING_PROFILE_TUNNEL_BASE64: ${{ secrets.PROVISIONING_PROFILE_TUNNEL_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          cd "$PROJ_DIR"
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="ci-temp-pass"
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+
+          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$PROVISIONING_PROFILE_APP_BASE64" | base64 --decode > "$RUNNER_TEMP/app.mobileprovision"
+          echo "$PROVISIONING_PROFILE_TUNNEL_BASE64" | base64 --decode > "$RUNNER_TEMP/tunnel.mobileprovision"
+
+          APP_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$RUNNER_TEMP/app.mobileprovision")")
+          TUNNEL_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$RUNNER_TEMP/tunnel.mobileprovision")")
+          cp "$RUNNER_TEMP/app.mobileprovision" "$PROFILE_DIR/$APP_UUID.mobileprovision"
+          cp "$RUNNER_TEMP/tunnel.mobileprovision" "$PROFILE_DIR/$TUNNEL_UUID.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+          xcodebuild \
+            -project MagicV2Ray.xcodeproj \
+            -scheme MagicV2Ray \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$RUNNER_TEMP/MagicV2Ray.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            archive
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>development</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.magicv2ray.ios</key>
+              <string>${APP_UUID}</string>
+              <key>com.magicv2ray.ios.tunnel</key>
+              <string>${TUNNEL_UUID}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          mkdir -p "$RUNNER_TEMP/ipa-out"
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/MagicV2Ray.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/ipa-out"
+
+          mkdir -p dist
+          cp "$RUNNER_TEMP/ipa-out"/*.ipa dist/MagicV2Ray-iOS-signed.ipa
+
+      - name: Build unsigned IPA (for Sideloadly / AltStore / TrollStore)
+        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 == '' || secrets.PROVISIONING_PROFILE_APP_BASE64 == '' || secrets.PROVISIONING_PROFILE_TUNNEL_BASE64 == '' }}
+        run: |
+          set -euo pipefail
+          cd "$PROJ_DIR"
+
+          xcodebuild \
+            -project MagicV2Ray.xcodeproj \
+            -scheme MagicV2Ray \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/MagicV2Ray.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: $APP_PATH not produced" >&2
+            exit 1
+          fi
+          ls -la "$APP_PATH/PlugIns" || true
+
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload" dist
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/MagicV2Ray.app"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/$PROJ_DIR/dist/MagicV2Ray-iOS-unsigned.ipa" Payload)
+          ls -lh dist/MagicV2Ray-iOS-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MagicV2Ray-iOS-IPA
+          path: ${{ env.PROJ_DIR }}/dist/*.ipa
+          retention-days: 30

@@ -1,0 +1,60 @@
+name: MagicV2Ray
+options:
+  bundleIdPrefix: com.magicv2ray.ios
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    CODE_SIGN_STYLE: Automatic
+targets:
+  MagicV2Ray:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: MagicV2Ray
+        excludes:
+          - "Info.plist"
+          - "MagicV2Ray.entitlements"
+          - "Resources/**"
+      - path: Shared
+      - path: MagicV2Ray/Resources/ios-shim.js
+        buildPhase: resources
+      - path: MagicV2Ray/Resources/webroot
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magicv2ray.ios
+        INFOPLIST_FILE: MagicV2Ray/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MagicV2Ray/MagicV2Ray.entitlements
+    dependencies:
+      - target: MagicV2RayTunnel
+      - framework: Frameworks/LibXray.xcframework
+        embed: false
+
+  MagicV2RayTunnel:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: MagicV2RayTunnel
+        excludes:
+          - "Info.plist"
+          - "MagicV2RayTunnel.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magicv2ray.ios.tunnel
+        INFOPLIST_FILE: MagicV2RayTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MagicV2RayTunnel/MagicV2RayTunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - framework: Frameworks/LibXray.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+      - sdk: libresolv.tbd
