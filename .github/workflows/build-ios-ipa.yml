@@ -184,8 +184,73 @@ jobs:
           rm -rf "$RUNNER_TEMP/Payload"
           mkdir -p "$RUNNER_TEMP/Payload" dist
           cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/MagicV2Ray.app"
-          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/$PROJ_DIR/dist/MagicV2Ray-iOS-unsigned.ipa" Payload)
-          ls -lh dist/MagicV2Ray-iOS-unsigned.ipa
+
+          cat > "$RUNNER_TEMP/app.entitlements" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>application-identifier</key>
+          	<string>TROLLTROLL.com.magicv2ray.ios</string>
+          	<key>com.apple.developer.team-identifier</key>
+          	<string>TROLLTROLL</string>
+          	<key>com.apple.developer.networking.networkextension</key>
+          	<array>
+          		<string>packet-tunnel-provider</string>
+          	</array>
+          	<key>com.apple.developer.networking.vpn.api</key>
+          	<array>
+          		<string>allow-vpn</string>
+          	</array>
+          	<key>com.apple.security.application-groups</key>
+          	<array>
+          		<string>group.com.magicv2ray.ios</string>
+          	</array>
+          </dict>
+          </plist>
+          EOF
+
+          cat > "$RUNNER_TEMP/tunnel.entitlements" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>application-identifier</key>
+          	<string>TROLLTROLL.com.magicv2ray.ios.tunnel</string>
+          	<key>com.apple.developer.team-identifier</key>
+          	<string>TROLLTROLL</string>
+          	<key>com.apple.developer.networking.networkextension</key>
+          	<array>
+          		<string>packet-tunnel-provider</string>
+          	</array>
+          	<key>com.apple.developer.networking.vpn.api</key>
+          	<array>
+          		<string>allow-vpn</string>
+          	</array>
+          	<key>com.apple.security.application-groups</key>
+          	<array>
+          		<string>group.com.magicv2ray.ios</string>
+          	</array>
+          </dict>
+          </plist>
+          EOF
+
+          # Strip leading spaces from indented heredocs so plists are valid XML
+          sed -i '' 's/^          //' "$RUNNER_TEMP/app.entitlements" "$RUNNER_TEMP/tunnel.entitlements"
+
+          # Ad-hoc sign extension FIRST, then main app, embedding entitlements for TrollStore
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/tunnel.entitlements" \
+            "$RUNNER_TEMP/Payload/MagicV2Ray.app/PlugIns/MagicV2RayTunnel.appex"
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/app.entitlements" \
+            "$RUNNER_TEMP/Payload/MagicV2Ray.app"
+
+          echo "=== Verified App Entitlements ==="
+          codesign -d --entitlements :- "$RUNNER_TEMP/Payload/MagicV2Ray.app"
+          echo "=== Verified Tunnel Entitlements ==="
+          codesign -d --entitlements :- "$RUNNER_TEMP/Payload/MagicV2Ray.app/PlugIns/MagicV2RayTunnel.appex"
+
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/$PROJ_DIR/dist/MagicV2Ray-iOS-trollstore.ipa" Payload)
+          ls -lh dist/MagicV2Ray-iOS-trollstore.ipa
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
