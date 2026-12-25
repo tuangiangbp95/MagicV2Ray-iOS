@@ -80,8 +80,6 @@ func (d *decoySystemDialer) MergeRules(extra []decoy.Rule) {
 		}
 	}
 }
-	return nil
-}
 
 func (d *decoySystemDialer) Dial(ctx context.Context, src xnet.Address, dest xnet.Destination, sockopt *internet.SocketConfig) (net.Conn, error) {
 	network := "tcp"
