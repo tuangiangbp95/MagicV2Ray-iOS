@@ -13,7 +13,7 @@ echo "[1/4] Resolving Go dependencies..."
 if [ ! -f go.sum ]; then
     go get \
         github.com/xtls/xray-core@latest \
-        gvisor.dev/gvisor@latest \
+        gvisor.dev/gvisor@v0.0.0-20260122175437-89a5d21be8f0 \
         golang.org/x/sys@latest \
         golang.org/x/mobile@latest
 fi
