@@ -35,10 +35,12 @@ rm -rf "$OUT_FW"
 gomobile bind -v \
     -target="$TARGET_PLATFORMS" \
     -iosversion=15.0 \
-    -prefix="Libxray" \
     -ldflags="-s -w" \
     -o "$OUT_FW" \
     .
 popd >/dev/null
+
+echo "Generated LibXray headers:"
+ls -la "$OUT_FW"/ios-arm64/*.framework/Headers/ || true
 
 echo "Done: $OUT_FW"

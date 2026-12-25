@@ -133,23 +133,11 @@ struct NativeDashboardView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text("Decoy SNI Telemetry")
                 .font(.headline)
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                GridRow {
-                    Text("Baits Sent / OK").foregroundStyle(.secondary)
-                    Text("\(d.decoysSent) / \(d.decoysSucceeded)")
-                }
-                GridRow {
-                    Text("Last Spoof SNI").foregroundStyle(.secondary)
-                    Text(d.lastSpoofDomain.isEmpty ? "—" : d.lastSpoofDomain)
-                }
-                GridRow {
-                    Text("Measured Hops / TTL").foregroundStyle(.secondary)
-                    Text(d.lastDecoyTtl > 0 ? "\(d.lastHopCount) hops / TTL \(d.lastDecoyTtl)" : "—")
-                }
-                GridRow {
-                    Text("Bait Wait Duration").foregroundStyle(.secondary)
-                    Text(d.lastWaitMs > 0 ? "\(d.lastWaitMs) ms" : "—")
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                TelemetryRow(label: "Baits Sent / OK", value: "\(d.decoysSent) / \(d.decoysSucceeded)")
+                TelemetryRow(label: "Last Spoof SNI", value: d.lastSpoofDomain.isEmpty ? "—" : d.lastSpoofDomain)
+                TelemetryRow(label: "Measured Hops / TTL", value: d.lastDecoyTtl > 0 ? "\(d.lastHopCount) hops / TTL \(d.lastDecoyTtl)" : "—")
+                TelemetryRow(label: "Bait Wait Duration", value: d.lastWaitMs > 0 ? "\(d.lastWaitMs) ms" : "—")
             }
             .font(.caption)
         }
@@ -215,5 +203,18 @@ private struct StatMetric: View {
             Text(total).font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct TelemetryRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit()
+        }
     }
 }

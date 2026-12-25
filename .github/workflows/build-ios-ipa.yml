@@ -3,6 +3,15 @@ name: Build iOS IPA (Magic V2Ray)
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "macOS runner pool (switch if a pool is congested)"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26-intel
+          - macos-latest
+        default: "macos-15-intel"
       gomobile_targets:
         description: "Gomobile targets (ios for device .ipa, or ios,iossimulator)"
         required: false
@@ -15,7 +24,7 @@ on:
 jobs:
   build-ipa:
     name: Build iOS IPA on macOS
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
@@ -144,17 +153,26 @@ jobs:
           set -euo pipefail
           cd "$PROJ_DIR"
 
-          xcodebuild \
+          if ! xcodebuild \
             -project MagicV2Ray.xcodeproj \
             -scheme MagicV2Ray \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            build
+            build > xcodebuild.log 2>&1; then
+            tail -n 120 xcodebuild.log
+            grep -E "error:|fatal error:" xcodebuild.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
           APP_PATH="build/Build/Products/Release-iphoneos/MagicV2Ray.app"
           if [ ! -d "$APP_PATH" ]; then
