@@ -41,11 +41,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
                 return
             }
 
-            do {
-                try LibxrayStartTunnel(configJSON, decoyOptsJSON, self)
-            } catch {
-                self.appendLog("ERROR: \(error.localizedDescription)")
-                completionHandler(error)
+            var startErr: NSError?
+            let started = LibxrayStartTunnel(configJSON, decoyOptsJSON, self, &startErr)
+            if !started || startErr != nil {
+                let err = startErr ?? NSError(
+                    domain: "com.magicv2ray.ios.tunnel",
+                    code: 1002,
+                    userInfo: [NSLocalizedDescriptionKey: "LibxrayStartTunnel failed."]
+                )
+                self.appendLog("ERROR: \(err.localizedDescription)")
+                completionHandler(err)
                 return
             }
 
@@ -80,12 +85,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
             }
             let decoyOptsData = (try? Data(contentsOf: AppConstants.decoyOptionsURL)) ?? Data("{}".utf8)
             let decoyOptsJSON = String(data: decoyOptsData, encoding: .utf8) ?? "{}"
-            do {
-                try LibxrayStartTunnel(configJSON, decoyOptsJSON, self)
+            var err: NSError?
+            let ok = LibxrayStartTunnel(configJSON, decoyOptsJSON, self, &err)
+            if ok {
                 appendLog("Tunnel config reloaded live.")
                 completionHandler?(Data("{\"ok\":true}".utf8))
-            } catch {
-                let msgErr = error.localizedDescription
+            } else {
+                let msgErr = err?.localizedDescription ?? "reload failed"
                 appendLog("ERROR reload: \(msgErr)")
                 completionHandler?(Data("{\"ok\":false,\"error\":\"\(msgErr)\"}".utf8))
             }
