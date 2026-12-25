@@ -52,8 +52,21 @@ jobs:
           cd "$PROJ_DIR"
           xcodegen generate
 
+      - name: Check signing secrets
+        id: signing
+        env:
+          HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
+          HAS_APP_PROF: ${{ secrets.PROVISIONING_PROFILE_APP_BASE64 != '' }}
+          HAS_TUN_PROF: ${{ secrets.PROVISIONING_PROFILE_TUNNEL_BASE64 != '' }}
+        run: |
+          if [ "$HAS_CERT" = "true" ] && [ "$HAS_APP_PROF" = "true" ] && [ "$HAS_TUN_PROF" = "true" ]; then
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build signed IPA (if Apple signing secrets provided)
-        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && secrets.PROVISIONING_PROFILE_APP_BASE64 != '' && secrets.PROVISIONING_PROFILE_TUNNEL_BASE64 != '' }}
+        if: steps.signing.outputs.has_signing == 'true'
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -126,7 +139,7 @@ jobs:
           cp "$RUNNER_TEMP/ipa-out"/*.ipa dist/MagicV2Ray-iOS-signed.ipa
 
       - name: Build unsigned IPA (for Sideloadly / AltStore / TrollStore)
-        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 == '' || secrets.PROVISIONING_PROFILE_APP_BASE64 == '' || secrets.PROVISIONING_PROFILE_TUNNEL_BASE64 == '' }}
+        if: steps.signing.outputs.has_signing != 'true'
         run: |
           set -euo pipefail
           cd "$PROJ_DIR"
