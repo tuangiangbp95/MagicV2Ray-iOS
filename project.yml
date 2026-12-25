@@ -36,6 +36,11 @@ targets:
       - target: MagicV2RayTunnel
       - framework: Frameworks/LibXray.xcframework
         embed: false
+      - sdk: NetworkExtension.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CoreFoundation.framework
+      - sdk: libresolv.tbd
 
   MagicV2RayTunnel:
     type: app-extension
@@ -57,4 +62,7 @@ targets:
       - framework: Frameworks/LibXray.xcframework
         embed: false
       - sdk: NetworkExtension.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CoreFoundation.framework
       - sdk: libresolv.tbd
