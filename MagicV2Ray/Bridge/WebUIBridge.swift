@@ -118,22 +118,7 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
             guard isAllowedPath(path), let data = Data(base64Encoded: b64) else {
                 return emitCallback(callback, args: [1, "", "invalid base64 or path"])
             }
-            bgQueue.async {
-                do {
-                    let url = URL(fileURLWithPath: path)
-                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try data.write(to: url, options: .atomic)
-                    if ["settings.base64", "active_config.txt", "config.v3.json"].contains(url.lastPathComponent) {
-                        Task { @MainActor in VPNManager.shared.syncSettingsFromDisk() }
-                    }
-                    self.emitCallback(callback, args: [0, "", ""])
-                } catch {
-                    Task { @MainActor in
-                        VPNManager.shared.lastError = "Write \(url.lastPathComponent): \(error.localizedDescription)"
-                    }
-                    self.emitCallback(callback, args: [1, "", error.localizedDescription])
-                }
-            }
+            writeDecodedData(data, toPath: path, callback: callback)
             return
         }
 
@@ -169,22 +154,7 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
                   let decoded = Data(base64Encoded: b64Str) else {
                 return emitCallback(callback, args: [1, "", "invalid staged base64"])
             }
-            bgQueue.async {
-                do {
-                    let url = URL(fileURLWithPath: targetPath)
-                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try decoded.write(to: url, options: .atomic)
-                    if ["settings.base64", "active_config.txt", "config.v3.json"].contains(url.lastPathComponent) {
-                        Task { @MainActor in VPNManager.shared.syncSettingsFromDisk() }
-                    }
-                    self.emitCallback(callback, args: [0, "", ""])
-                } catch {
-                    Task { @MainActor in
-                        VPNManager.shared.lastError = "Write \(url.lastPathComponent): \(error.localizedDescription)"
-                    }
-                    self.emitCallback(callback, args: [1, "", error.localizedDescription])
-                }
-            }
+            writeDecodedData(decoded, toPath: targetPath, callback: callback)
             return
         }
 
@@ -457,6 +427,25 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
             return "{\"ipv4\":[],\"ipv6\":[]}"
         }
         return s
+    }
+
+    private func writeDecodedData(_ data: Data, toPath path: String, callback: String) {
+        let url = URL(fileURLWithPath: path)
+        bgQueue.async {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+                if ["settings.base64", "active_config.txt", "config.v3.json"].contains(url.lastPathComponent) {
+                    Task { @MainActor in VPNManager.shared.syncSettingsFromDisk() }
+                }
+                self.emitCallback(callback, args: [0, "", ""])
+            } catch {
+                Task { @MainActor in
+                    VPNManager.shared.lastError = "Write \(url.lastPathComponent): \(error.localizedDescription)"
+                }
+                self.emitCallback(callback, args: [1, "", error.localizedDescription])
+            }
+        }
     }
 
     private func isAllowedPath(_ rawPath: String) -> Bool {
