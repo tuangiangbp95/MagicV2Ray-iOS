@@ -54,7 +54,15 @@ struct WebViewContainer: UIViewRepresentable {
         let snapshot = vpnManager.stats
         if let data = try? JSONEncoder().encode(snapshot),
            let json = String(data: data, encoding: .utf8) {
-            uiView.evaluateJavaScript("window.__MV_IOS_STATS__ = \(json);", completionHandler: nil)
+            let connected = vpnManager.isConnected ? "true" : "false"
+            let js = """
+            window.__MV_IOS_STATS__ = \(json);
+            if (window.__MV_PREV_CONNECTED__ !== \(connected)) {
+                window.__MV_PREV_CONNECTED__ = \(connected);
+                if (typeof updateStatusDisplay === 'function') { updateStatusDisplay(); }
+            }
+            """
+            uiView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 

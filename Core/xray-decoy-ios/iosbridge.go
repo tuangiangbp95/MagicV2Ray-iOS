@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ func init() {
 }
 
 type decoySystemDialer struct {
+	base   internet.DefaultSystemDialer
 	engine *decoy.Engine
 	mu     sync.RWMutex
 	rules  []decoy.Rule
@@ -82,26 +84,14 @@ func (d *decoySystemDialer) MergeRules(extra []decoy.Rule) {
 }
 
 func (d *decoySystemDialer) Dial(ctx context.Context, src xnet.Address, dest xnet.Destination, sockopt *internet.SocketConfig) (net.Conn, error) {
-	network := "tcp"
-	if dest.Network == xnet.Network_UDP {
-		network = "udp"
-	}
-	addr := net.JoinHostPort(dest.Address.String(), dest.Port.String())
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	if src != nil && src.Family().IsIP() {
-		if network == "tcp" {
-			dialer.LocalAddr = &net.TCPAddr{IP: src.IP()}
-		} else {
-			dialer.LocalAddr = &net.UDPAddr{IP: src.IP()}
-		}
-	}
-	conn, err := dialer.DialContext(ctx, network, addr)
+	conn, err := d.base.Dial(ctx, src, dest, sockopt)
 	if err != nil {
 		return nil, err
 	}
 	if dest.Network != xnet.Network_TCP {
 		return conn, nil
 	}
+	addr := net.JoinHostPort(dest.Address.String(), dest.Port.String())
 
 	d.mu.RLock()
 	rules := d.rules
@@ -117,6 +107,10 @@ func (d *decoySystemDialer) Dial(ctx context.Context, src xnet.Address, dest xne
 // StartTunnel parses Magic V2Ray's config JSON, configures the iOS Decoy SNI
 // rules, starts Xray-core, and attaches the gVisor packet stack to handler.
 func StartTunnel(configJSON string, iosOptsJSON string, handler PacketHandler) error {
+	// Keep Go heap well under iOS NetworkExtension's 50 MB Jetsam ceiling.
+	debug.SetMemoryLimit(34 * 1024 * 1024)
+	debug.SetGCPercent(25)
+
 	runtimeMu.Lock()
 	defer runtimeMu.Unlock()
 

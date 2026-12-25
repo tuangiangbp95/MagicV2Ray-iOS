@@ -75,13 +75,21 @@ final class VPNManager: ObservableObject {
             await loadOrCreateManager()
         }
         guard let mgr = manager else { return }
+        guard let payloads = loadConfigAndDecoyPayloads() else {
+            lastError = "No active config.v3.json found. Select a node in Control Board first."
+            return
+        }
         do {
             if !mgr.isEnabled {
                 mgr.isEnabled = true
                 try await mgr.saveToPreferences()
                 try await mgr.loadFromPreferences()
             }
-            try mgr.connection.startVPNTunnel()
+            let opts: [String: NSObject] = [
+                "configJSON": payloads.config as NSString,
+                "decoyOptsJSON": payloads.decoyOpts as NSString
+            ]
+            try mgr.connection.startVPNTunnel(options: opts)
         } catch {
             lastError = error.localizedDescription
         }
@@ -100,9 +108,46 @@ final class VPNManager: ObservableObject {
         }
         if status == .connected || status == .connecting {
             stopVPN()
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(nanoseconds: 450_000_000)
         }
         await startVPN()
+    }
+
+    func startOrRestartAndAwait(timeoutSeconds: Double = 8.0) async -> (ok: Bool, error: String?) {
+        await restartOrReloadVPN()
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var sawConnecting = (status == .connecting || status == .reasserting)
+        while Date() < deadline {
+            if status == .connected {
+                return (true, nil)
+            }
+            if status == .connecting || status == .reasserting {
+                sawConnecting = true
+            } else if sawConnecting && status == .disconnected {
+                return (false, lastError ?? readLastLogError() ?? "Tunnel exited during startup")
+            }
+            if let err = lastError, !err.isEmpty, status == .disconnected {
+                return (false, err)
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return (status == .connected, lastError ?? readLastLogError() ?? "Timed out waiting for VPN")
+    }
+
+    private func loadConfigAndDecoyPayloads() -> (config: String, decoyOpts: String)? {
+        let overrideURL = AppConstants.overrideDirURL.appendingPathComponent("config.v3.json")
+        let cfgURL = FileManager.default.fileExists(atPath: overrideURL.path) ? overrideURL : AppConstants.configJSONURL
+        guard let cfg = try? String(contentsOf: cfgURL, encoding: .utf8),
+              !cfg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let opts = (try? String(contentsOf: AppConstants.decoyOptionsURL, encoding: .utf8)) ?? "{}"
+        return (cfg, opts)
+    }
+
+    private func readLastLogError() -> String? {
+        guard let txt = try? String(contentsOf: AppConstants.xrayLogURL, encoding: .utf8) else { return nil }
+        return txt.split(separator: "\n").reversed().first(where: { $0.contains("ERROR") }).map(String.init)
     }
 
     func sendIPC(_ message: TunnelIPCMessage, completion: @escaping (Data?) -> Void) {
@@ -231,6 +276,23 @@ final class VPNManager: ObservableObject {
             guard let self, let conn = note.object as? NEVPNConnection else { return }
             Task { @MainActor in
                 self.status = conn.status
+                if conn.status == .disconnected {
+                    if #available(iOS 16.0, *) {
+                        conn.fetchLastDisconnectError { err in
+                            Task { @MainActor in
+                                if let err {
+                                    self.lastError = err.localizedDescription
+                                } else if let logErr = self.readLastLogError() {
+                                    self.lastError = logErr
+                                }
+                            }
+                        }
+                    } else if let logErr = self.readLastLogError() {
+                        self.lastError = logErr
+                    }
+                } else if conn.status == .connected {
+                    self.lastError = nil
+                }
                 self.updatePollingState()
             }
         }

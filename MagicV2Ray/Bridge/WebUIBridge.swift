@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import UIKit
@@ -209,15 +210,25 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
             return emitCallback(callback, args: [0, "", ""])
         }
 
-        // 6. proxy_control <verb>
-        if let m = matchFirst(#"xhuskydg_helper'\s+proxy_control\s+([a-z_]+)(?:\s+([0-9]+))?"#, in: cmd) {
+        // 6. proxy_control <verb> (quoted or unquoted binary path)
+        if let m = matchFirst(#"xhuskydg_helper['"]?\s+proxy_control\s+([a-z_]+)(?:\s+([0-9]+))?"#, in: cmd) {
             let verb = m[1]
             let arg = m.count > 2 ? m[2] : ""
             handleProxyControl(verb: verb, arg: arg, callback: callback)
             return
         }
 
-        // 7. tail -n N <log> / : > <log>
+        // 7. dnsjson '<domain>' '<server>'
+        if let m = matchFirst(#"xhuskydg_helper['"]?\s+dnsjson\s+'([^']+)'\s+'([^']*)'"#, in: cmd) {
+            let domain = m[1]
+            bgQueue.async {
+                let json = self.resolveHostJSON(domain)
+                self.emitCallback(callback, args: [0, json, ""])
+            }
+            return
+        }
+
+        // 8. tail -n N <log> / : > <log>
         if let m = matchFirst(#"^tail\s+-n\s+([0-9]{1,4})\s+'([^']+)'"#, in: cmd) {
             let lines = Int(m[1]) ?? 200
             handleProxyControl(verb: "log_read", arg: "\(lines)", callback: callback)
@@ -228,8 +239,8 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
             return
         }
 
-        // 8. tcping 'host' port timeoutMs
-        if let m = matchFirst(#"xhuskydg_helper'\s+tcping\s+'([^']+)'\s+([0-9]{1,5})\s+([0-9]{1,5})"#, in: cmd) {
+        // 9. tcping 'host' port timeoutMs
+        if let m = matchFirst(#"xhuskydg_helper['"]?\s+tcping\s+'([^']+)'\s+([0-9]{1,5})\s+([0-9]{1,5})"#, in: cmd) {
             let host = m[1], port = Int(m[2]) ?? 443, timeoutMs = Int(m[3]) ?? 3000
             bgQueue.async {
                 let hosts = host.split(separator: ",").map(String.init)
@@ -243,10 +254,22 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
             return
         }
 
-        // 9. Geo assets listing / mkdir / file exists checks
+        // 10. if [ -f '<path>' ]; then echo 1; cat '<path>'; else echo 0; fi
+        if let m = matchFirst(#"^if\s+\[\s+-f\s+'([^']+)'\s+\];\s*then\s+echo\s+1;\s*cat\s+'[^']+';\s*else\s+echo\s+0;\s*fi$"#, in: cmd) {
+            let path = m[1]
+            if isAllowedPath(path), let txt = try? String(contentsOfFile: path, encoding: .utf8) {
+                return emitCallback(callback, args: [0, "1\n" + txt, ""])
+            }
+            return emitCallback(callback, args: [0, "0\n", ""])
+        }
+
+        // 11. Geo assets listing / mkdir / version / file exists checks
         if cmd.contains("location_assets") && cmd.contains("*.dat") {
             let list = listGeoDatFiles()
             return emitCallback(callback, args: [0, list, ""])
+        }
+        if cmd.hasPrefix("grep -m1 '^version='") {
+            return emitCallback(callback, args: [0, "1.0.0-ios\n", ""])
         }
         if cmd.hasPrefix("mkdir -p ") || cmd.hasPrefix("rm -rf ") {
             return emitCallback(callback, args: [0, "", ""])
@@ -265,20 +288,28 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
                 let running = VPNManager.shared.isConnected
                 self.emitCallback(callback, args: [running ? 0 : 1, running ? "running\n" : "stopped\n", ""])
             }
-        case "start":
+        case "reapply":
+            // main.js invokes reapply right BEFORE applyActiveConfig writes config.v3.json;
+            // restart/start will follow immediately after the file write completes.
+            emitCallback(callback, args: [0, "", ""])
+        case "start", "restart":
             Task { @MainActor in
-                await VPNManager.shared.startVPN()
-                self.emitCallback(callback, args: [0, "started\n", ""])
+                let res = await VPNManager.shared.startOrRestartAndAwait(timeoutSeconds: 8.0)
+                if res.ok {
+                    self.emitCallback(callback, args: [0, "running\n", ""])
+                } else {
+                    self.emitCallback(callback, args: [2, "stopped\n", res.error ?? "start failed"])
+                }
             }
         case "stop":
             Task { @MainActor in
                 VPNManager.shared.stopVPN()
                 self.emitCallback(callback, args: [0, "stopped\n", ""])
             }
-        case "restart", "reload", "reapply":
+        case "reload":
             Task { @MainActor in
                 await VPNManager.shared.restartOrReloadVPN()
-                self.emitCallback(callback, args: [0, "reloaded\n", ""])
+                self.emitCallback(callback, args: [0, "running\n", ""])
             }
         case "log_read":
             let lines = Int(arg) ?? 200
@@ -381,6 +412,46 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
     }
 
     // MARK: - Helpers
+
+    private func resolveHostJSON(_ domain: String) -> String {
+        var v4: [String] = []
+        var v6: [String] = []
+        var hints = addrinfo(
+            ai_flags: 0,
+            ai_family: AF_UNSPEC,
+            ai_socktype: SOCK_STREAM,
+            ai_protocol: 0,
+            ai_addrlen: 0,
+            ai_canonname: nil,
+            ai_addr: nil,
+            ai_next: nil
+        )
+        var res: UnsafeMutablePointer<addrinfo>?
+        if getaddrinfo(domain, nil, &hints, &res) == 0, let first = res {
+            defer { freeaddrinfo(first) }
+            var cur: UnsafeMutablePointer<addrinfo>? = first
+            while let p = cur {
+                if let sa = p.pointee.ai_addr {
+                    var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(sa, socklen_t(p.pointee.ai_addrlen), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let ip = String(cString: hostBuf)
+                        if p.pointee.ai_family == AF_INET, !v4.contains(ip) {
+                            v4.append(ip)
+                        } else if p.pointee.ai_family == AF_INET6, !v6.contains(ip) {
+                            v6.append(ip)
+                        }
+                    }
+                }
+                cur = p.pointee.ai_next
+            }
+        }
+        let obj: [String: Any] = ["ipv4": v4, "ipv6": v6]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: data, encoding: .utf8) else {
+            return "{\"ipv4\":[],\"ipv6\":[]}"
+        }
+        return s
+    }
 
     private func isAllowedPath(_ rawPath: String) -> Bool {
         let std = URL(fileURLWithPath: rawPath).standardizedFileURL.path

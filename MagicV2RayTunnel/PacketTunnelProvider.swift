@@ -13,10 +13,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
         // Point Xray geoip.dat / geosite.dat loader to the App Group location_assets folder.
         setenv("XRAY_LOCATION_ASSET", AppConstants.geoAssetsDirURL.path, 1)
 
-        guard let configData = try? Data(contentsOf: resolvedConfigURL()),
-              let configJSON = String(data: configData, encoding: .utf8),
-              !configJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            appendLog("ERROR: Missing config.v3.json in shared container.")
+        let diskConfig = (try? String(contentsOf: resolvedConfigURL(), encoding: .utf8)) ?? ""
+        let optConfig = (options?["configJSON"] as? String) ?? ""
+        let configJSON = !diskConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? diskConfig : optConfig
+
+        guard !configJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            appendLog("ERROR: Missing config.v3.json in shared container (\(AppConstants.configJSONURL.path)) and options.")
             completionHandler(NSError(
                 domain: "com.magicv2ray.ios.tunnel",
                 code: 1001,
@@ -29,8 +31,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
         let mtu = max(1280, min(9000, adv.mtu))
         currentMTU = mtu
 
-        let decoyOptsData = (try? Data(contentsOf: AppConstants.decoyOptionsURL)) ?? Data("{}".utf8)
-        let decoyOptsJSON = String(data: decoyOptsData, encoding: .utf8) ?? "{}"
+        let diskOpts = (try? String(contentsOf: AppConstants.decoyOptionsURL, encoding: .utf8)) ?? ""
+        let optDecoy = (options?["decoyOptsJSON"] as? String) ?? "{}"
+        let decoyOptsJSON = !diskOpts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? diskOpts : optDecoy
+
+        appendLog("Starting tunnel (MTU=\(mtu), cfgBytes=\(configJSON.utf8.count))")
 
         let networkSettings = buildNetworkSettings(mtu: mtu, lanBypass: adv.lanBypass)
         setTunnelNetworkSettings(networkSettings) { [weak self] settingsErr in

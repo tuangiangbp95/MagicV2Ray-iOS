@@ -4,11 +4,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/magicv2ray/xray-decoy-ios/decoy"
 )
+
+var privateCIDRs = []string{
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"127.0.0.0/8",
+	"169.254.0.0/16",
+	"100.64.0.0/10",
+	"::1/128",
+	"fc00::/7",
+	"fe80::/10",
+}
 
 // IOSDecoyOptions carries iOS-specific Decoy SNI wait preferences saved from UI.
 type IOSDecoyOptions struct {
@@ -25,10 +39,19 @@ type PreparedConfig struct {
 	MTU       int
 }
 
+func hasGeoAsset(filename string) bool {
+	dir := strings.TrimSpace(os.Getenv("XRAY_LOCATION_ASSET"))
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dir, filename))
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
 // PreprocessConfig extracts Magic V2Ray's custom tlsSettings/realitySettings
 // spoof fields (`spoof`, `spoofMethod`, `spoofCount`, `spoofTTL`), strips Android
-// Linux-only `tun` inbound (handled instead by gVisor NEPacketTunnelFlow), and
-// returns clean Xray JSON plus decoy rules for DecoySystemDialer.
+// Linux-only `tun` inbound (handled instead by gVisor NEPacketTunnelFlow),
+// resolves missing geoip/geosite assets safely, and returns clean Xray JSON.
 func PreprocessConfig(rawJSON string, opts IOSDecoyOptions) (*PreparedConfig, error) {
 	var root map[string]any
 	if err := json.Unmarshal([]byte(rawJSON), &root); err != nil {
@@ -51,7 +74,6 @@ func PreprocessConfig(rawJSON string, opts IOSDecoyOptions) (*PreparedConfig, er
 						mtu = v
 					}
 				}
-				// gVisor Stack handles TUN packets via core.Dial on iOS.
 				continue
 			}
 			kept = append(kept, m)
@@ -66,12 +88,16 @@ func PreprocessConfig(rawJSON string, opts IOSDecoyOptions) (*PreparedConfig, er
 			if !ok {
 				continue
 			}
-			r := extractAndStripSpoof(ob, opts)
-			if r != nil {
+			if r := extractAndStripSpoof(ob, opts); r != nil {
 				rules = append(rules, *r)
 			}
 		}
 	}
+
+	hasGeoIP := hasGeoAsset("geoip.dat")
+	hasGeoSite := hasGeoAsset("geosite.dat")
+	sanitizeDNS(root, hasGeoIP, hasGeoSite)
+	sanitizeRouting(root, hasGeoIP, hasGeoSite)
 
 	cleaned, err := json.Marshal(root)
 	if err != nil {
@@ -82,6 +108,182 @@ func PreprocessConfig(rawJSON string, opts IOSDecoyOptions) (*PreparedConfig, er
 		Rules:     rules,
 		MTU:       mtu,
 	}, nil
+}
+
+func sanitizeDNS(root map[string]any, hasGeoIP, hasGeoSite bool) {
+	dnsMap, ok := root["dns"].(map[string]any)
+	if !ok {
+		return
+	}
+
+	if hosts, ok := dnsMap["hosts"].(map[string]any); ok {
+		for k, v := range hosts {
+			if s, ok := v.(string); ok && s == "gateway.magicv2ray.huskydg.internal" {
+				hosts[k] = []string{"127.0.0.1"}
+			}
+			if !hasGeoSite && strings.HasPrefix(strings.ToLower(k), "geosite:") {
+				delete(hosts, k)
+			}
+		}
+		if _, ok := hosts["localdns"]; !ok {
+			hosts["localdns"] = []string{"1.1.1.1", "8.8.8.8"}
+		}
+	}
+
+	servers, ok := dnsMap["servers"].([]any)
+	if !ok {
+		return
+	}
+	cleanedServers := make([]any, 0, len(servers))
+	for _, item := range servers {
+		m, ok := item.(map[string]any)
+		if !ok {
+			cleanedServers = append(cleanedServers, item)
+			continue
+		}
+		delete(m, "purpose")
+		if addr, _ := m["address"].(string); addr == "localdns" {
+			// Ensure localdns maps cleanly even if hosts isn't consulted.
+			if hosts, ok := dnsMap["hosts"].(map[string]any); !ok || hosts["localdns"] == nil {
+				m["address"] = "1.1.1.1"
+			}
+		}
+		if !hasGeoSite {
+			if doms, ok := m["domains"].([]any); ok {
+				filtered := filterGeoItems(doms, false, false)
+				if len(filtered) == 0 {
+					// If a server was strictly scoped to geosite domains, skip it when geosite.dat is absent.
+					continue
+				}
+				m["domains"] = filtered
+			}
+		}
+		if !hasGeoIP {
+			for _, key := range []string{"expectIPs", "expectedIPs", "unexpectedIPs"} {
+				if arr, ok := m[key].([]any); ok {
+					filtered := filterGeoItems(arr, false, false)
+					if len(filtered) == 0 {
+						delete(m, key)
+					} else {
+						m[key] = filtered
+					}
+				}
+			}
+		}
+		cleanedServers = append(cleanedServers, m)
+	}
+	if len(cleanedServers) == 0 {
+		cleanedServers = append(cleanedServers, "1.1.1.1", "8.8.8.8")
+	}
+	dnsMap["servers"] = cleanedServers
+}
+
+func sanitizeRouting(root map[string]any, hasGeoIP, hasGeoSite bool) {
+	routing, ok := root["routing"].(map[string]any)
+	if !ok {
+		return
+	}
+	rules, ok := routing["rules"].([]any)
+	if !ok {
+		return
+	}
+	out := make([]any, 0, len(rules))
+	for _, item := range rules {
+		r, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		hadGeoOnly := false
+		if !hasGeoIP {
+			if ips, ok := r["ip"].([]any); ok {
+				expanded := expandOrFilterGeoIP(ips)
+				if len(expanded) == 0 {
+					delete(r, "ip")
+					hadGeoOnly = true
+				} else {
+					r["ip"] = expanded
+				}
+			}
+		}
+		if !hasGeoSite {
+			if doms, ok := r["domain"].([]any); ok {
+				expanded := expandOrFilterGeoSite(doms)
+				if len(expanded) == 0 {
+					delete(r, "domain")
+					hadGeoOnly = true
+				} else {
+					r["domain"] = expanded
+				}
+			}
+		}
+		if hadGeoOnly && r["ip"] == nil && r["domain"] == nil && r["port"] == nil && r["inboundTag"] == nil && r["network"] == nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	routing["rules"] = out
+}
+
+func expandOrFilterGeoIP(items []any) []any {
+	out := make([]any, 0, len(items))
+	for _, v := range items {
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "geoip:private" {
+			for _, cidr := range privateCIDRs {
+				out = append(out, cidr)
+			}
+			continue
+		}
+		if strings.HasPrefix(low, "geoip:") || strings.HasPrefix(low, "ext:") {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func expandOrFilterGeoSite(items []any) []any {
+	out := make([]any, 0, len(items))
+	for _, v := range items {
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "geosite:private" {
+			out = append(out, "localhost", "domain:local")
+			continue
+		}
+		if strings.HasPrefix(low, "geosite:") || strings.HasPrefix(low, "ext:") {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func filterGeoItems(items []any, allowGeoIP, allowGeoSite bool) []any {
+	out := make([]any, 0, len(items))
+	for _, v := range items {
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		low := strings.ToLower(strings.TrimSpace(s))
+		if !allowGeoIP && strings.HasPrefix(low, "geoip:") {
+			continue
+		}
+		if !allowGeoSite && (strings.HasPrefix(low, "geosite:") || strings.HasPrefix(low, "ext:")) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func extractAndStripSpoof(ob map[string]any, opts IOSDecoyOptions) *decoy.Rule {
@@ -104,7 +306,6 @@ func extractAndStripSpoof(ob map[string]any, opts IOSDecoyOptions) *decoy.Rule {
 	spoofMethod, _ := secMap["spoofMethod"].(string)
 	spoofTTL, _ := asInt(secMap["spoofTTL"])
 
-	// Always strip Magic V2Ray fork-only keys so upstream xray-core parses cleanly.
 	delete(secMap, "spoof")
 	delete(secMap, "spoofMethod")
 	delete(secMap, "spoofCount")
@@ -203,10 +404,8 @@ func matchRule(rules []decoy.Rule, destHost string, destPort int, resolvedIPs ma
 			}
 		}
 	}
-	// Fallback: if single decoy rule exists for that port (e.g. DNS resolved before DialSystem).
 	for _, r := range rules {
 		if r.TargetPort == destPort {
-			// Verify destHost is an IP address if TargetHost was a hostname.
 			if net.ParseIP(h) != nil && net.ParseIP(r.TargetHost) == nil {
 				return r, true
 			}
