@@ -57,6 +57,7 @@ func PreprocessConfig(rawJSON string, opts IOSDecoyOptions) (*PreparedConfig, er
 	if err := json.Unmarshal([]byte(rawJSON), &root); err != nil {
 		return nil, fmt.Errorf("invalid xray json: %w", err)
 	}
+	delete(root, "_mv_dyn_dns")
 
 	mtu := 1350
 	if inbounds, ok := root["inbounds"].([]any); ok {

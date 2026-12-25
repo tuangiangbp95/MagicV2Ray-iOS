@@ -123,11 +123,14 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
                     let url = URL(fileURLWithPath: path)
                     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try data.write(to: url, options: .atomic)
-                    if url.lastPathComponent == "settings.base64" || url.lastPathComponent == "active_config.txt" {
+                    if ["settings.base64", "active_config.txt", "config.v3.json"].contains(url.lastPathComponent) {
                         Task { @MainActor in VPNManager.shared.syncSettingsFromDisk() }
                     }
                     self.emitCallback(callback, args: [0, "", ""])
                 } catch {
+                    Task { @MainActor in
+                        VPNManager.shared.lastError = "Write \(url.lastPathComponent): \(error.localizedDescription)"
+                    }
                     self.emitCallback(callback, args: [1, "", error.localizedDescription])
                 }
             }
@@ -171,11 +174,14 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
                     let url = URL(fileURLWithPath: targetPath)
                     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try decoded.write(to: url, options: .atomic)
-                    if url.lastPathComponent == "settings.base64" || url.lastPathComponent == "active_config.txt" {
+                    if ["settings.base64", "active_config.txt", "config.v3.json"].contains(url.lastPathComponent) {
                         Task { @MainActor in VPNManager.shared.syncSettingsFromDisk() }
                     }
                     self.emitCallback(callback, args: [0, "", ""])
                 } catch {
+                    Task { @MainActor in
+                        VPNManager.shared.lastError = "Write \(url.lastPathComponent): \(error.localizedDescription)"
+                    }
                     self.emitCallback(callback, args: [1, "", error.localizedDescription])
                 }
             }
@@ -454,8 +460,15 @@ final class WebUIBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func isAllowedPath(_ rawPath: String) -> Bool {
-        let std = URL(fileURLWithPath: rawPath).standardizedFileURL.path
-        let base = AppConstants.sharedContainerURL.standardizedFileURL.path
+        func norm(_ p: String) -> String {
+            var s = URL(fileURLWithPath: p).standardizedFileURL.path
+            if s.hasPrefix("/private/var/") {
+                s = String(s.dropFirst("/private".count))
+            }
+            return s
+        }
+        let std = norm(rawPath)
+        let base = norm(AppConstants.sharedContainerURL.path)
         return std == base || std.hasPrefix(base + "/")
     }
 

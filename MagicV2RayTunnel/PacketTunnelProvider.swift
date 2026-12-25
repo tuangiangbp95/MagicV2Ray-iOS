@@ -13,9 +13,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
         // Point Xray geoip.dat / geosite.dat loader to the App Group location_assets folder.
         setenv("XRAY_LOCATION_ASSET", AppConstants.geoAssetsDirURL.path, 1)
 
+        let protoCfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
         let diskConfig = (try? String(contentsOf: resolvedConfigURL(), encoding: .utf8)) ?? ""
-        let optConfig = (options?["configJSON"] as? String) ?? ""
-        let configJSON = !diskConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? diskConfig : optConfig
+        let optConfig = (options?["configJSON"] as? String) ?? (protoCfg?["configJSON"] as? String) ?? ""
+        let configJSON = !optConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? optConfig : diskConfig
 
         guard !configJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             appendLog("ERROR: Missing config.v3.json in shared container (\(AppConstants.configJSONURL.path)) and options.")
@@ -27,13 +28,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
             return
         }
 
-        let adv = loadAdvancedSettings()
+        let adv = loadAdvancedSettings(options: options, protoCfg: protoCfg)
         let mtu = max(1280, min(9000, adv.mtu))
         currentMTU = mtu
 
         let diskOpts = (try? String(contentsOf: AppConstants.decoyOptionsURL, encoding: .utf8)) ?? ""
-        let optDecoy = (options?["decoyOptsJSON"] as? String) ?? "{}"
-        let decoyOptsJSON = !diskOpts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? diskOpts : optDecoy
+        let optDecoy = (options?["decoyOptsJSON"] as? String) ?? (protoCfg?["decoyOptsJSON"] as? String) ?? "{}"
+        let decoyOptsJSON = !optDecoy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? optDecoy : diskOpts
 
         appendLog("Starting tunnel (MTU=\(mtu), cfgBytes=\(configJSON.utf8.count))")
 
@@ -83,13 +84,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
             let statsJSON = LibxrayQueryStatsJSON()
             completionHandler?(statsJSON.data(using: .utf8))
         case .reload:
-            guard let configData = try? Data(contentsOf: resolvedConfigURL()),
-                  let configJSON = String(data: configData, encoding: .utf8) else {
+            let protoCfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+            let configJSON = msg.configJSON
+                ?? (try? String(contentsOf: resolvedConfigURL(), encoding: .utf8))
+                ?? (protoCfg?["configJSON"] as? String)
+                ?? ""
+            guard !configJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 completionHandler?(Data("{\"ok\":false,\"error\":\"missing config\"}".utf8))
                 return
             }
-            let decoyOptsData = (try? Data(contentsOf: AppConstants.decoyOptionsURL)) ?? Data("{}".utf8)
-            let decoyOptsJSON = String(data: decoyOptsData, encoding: .utf8) ?? "{}"
+            let decoyOptsJSON = msg.decoyOptsJSON
+                ?? (try? String(contentsOf: AppConstants.decoyOptionsURL, encoding: .utf8))
+                ?? (protoCfg?["decoyOptsJSON"] as? String)
+                ?? "{}"
             var err: NSError?
             let ok = LibxrayStartTunnel(configJSON, decoyOptsJSON, self, &err)
             if ok {
@@ -174,7 +181,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, LibxrayPacketHandlerPr
         return settings
     }
 
-    private func loadAdvancedSettings() -> (mtu: Int, lanBypass: Bool) {
+    private func loadAdvancedSettings(options: [String: NSObject]?, protoCfg: [String: Any]?) -> (mtu: Int, lanBypass: Bool) {
+        if let m = (options?["mtu"] as? NSNumber)?.intValue ?? (protoCfg?["mtu"] as? Int) {
+            let lb = (options?["lanBypass"] as? NSNumber)?.boolValue ?? (protoCfg?["lanBypass"] as? Bool) ?? true
+            return (m, lb)
+        }
         guard let b64 = try? String(contentsOf: AppConstants.settingsB64URL, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               let raw = Data(base64Encoded: b64),

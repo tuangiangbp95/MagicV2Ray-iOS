@@ -17,6 +17,9 @@ struct NativeDashboardView: View {
             .padding()
         }
         .background(Color(.systemGroupedBackground))
+        .onAppear {
+            vpnManager.syncSettingsFromDisk()
+        }
     }
 
     private var connectionCard: some View {

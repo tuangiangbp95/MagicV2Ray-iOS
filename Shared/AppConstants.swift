@@ -5,11 +5,26 @@ enum AppConstants {
     static let tunnelBundleID = "com.magicv2ray.ios.tunnel"
     static let vpnLocalizedName = "Magic V2Ray"
 
-    static var sharedContainerURL: URL {
-        if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
-            return url
+    static let sharedContainerURL: URL = resolveWritableSharedContainer()
+
+    private static func resolveWritableSharedContainer() -> URL {
+        let fm = FileManager.default
+        if let groupURL = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+            let probeDir = groupURL.appendingPathComponent("datadir", isDirectory: true)
+            let probeFile = probeDir.appendingPathComponent(".mv_probe")
+            do {
+                try fm.createDirectory(at: probeDir, withIntermediateDirectories: true)
+                try Data("ok".utf8).write(to: probeFile, options: .atomic)
+                try? fm.removeItem(at: probeFile)
+                return groupURL
+            } catch {
+                // On some TrollStore/sideloaded setups App Group containerURL is non-nil
+                // yet read-only; fall back cleanly to the app's own Application Support.
+            }
         }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        try? fm.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        return appSupport
     }
 
     static var dataDirURL: URL {
@@ -145,4 +160,6 @@ enum TunnelIPCAction: String, Codable {
 struct TunnelIPCMessage: Codable {
     var action: TunnelIPCAction
     var lines: Int?
+    var configJSON: String?
+    var decoyOptsJSON: String?
 }

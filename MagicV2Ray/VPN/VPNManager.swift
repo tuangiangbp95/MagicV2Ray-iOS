@@ -80,14 +80,25 @@ final class VPNManager: ObservableObject {
             return
         }
         do {
-            if !mgr.isEnabled {
-                mgr.isEnabled = true
-                try await mgr.saveToPreferences()
-                try await mgr.loadFromPreferences()
+            let adv = loadMTUAndLanBypass()
+            if let proto = mgr.protocolConfiguration as? NETunnelProviderProtocol {
+                proto.providerConfiguration = [
+                    "configJSON": payloads.config,
+                    "decoyOptsJSON": payloads.decoyOpts,
+                    "mtu": adv.mtu,
+                    "lanBypass": adv.lanBypass
+                ]
+                mgr.protocolConfiguration = proto
             }
+            mgr.isEnabled = true
+            try await mgr.saveToPreferences()
+            try await mgr.loadFromPreferences()
+
             let opts: [String: NSObject] = [
                 "configJSON": payloads.config as NSString,
-                "decoyOptsJSON": payloads.decoyOpts as NSString
+                "decoyOptsJSON": payloads.decoyOpts as NSString,
+                "mtu": NSNumber(value: adv.mtu),
+                "lanBypass": NSNumber(value: adv.lanBypass)
             ]
             try mgr.connection.startVPNTunnel(options: opts)
         } catch {
@@ -101,7 +112,13 @@ final class VPNManager: ObservableObject {
 
     func restartOrReloadVPN() async {
         if status == .connected, let session = manager?.connection as? NETunnelProviderSession {
-            if let payload = try? JSONEncoder().encode(TunnelIPCMessage(action: .reload)) {
+            let payloads = loadConfigAndDecoyPayloads()
+            let msg = TunnelIPCMessage(
+                action: .reload,
+                configJSON: payloads?.config,
+                decoyOptsJSON: payloads?.decoyOpts
+            )
+            if let payload = try? JSONEncoder().encode(msg) {
                 try? session.sendProviderMessage(payload) { _ in }
                 return
             }
@@ -111,6 +128,18 @@ final class VPNManager: ObservableObject {
             try? await Task.sleep(nanoseconds: 450_000_000)
         }
         await startVPN()
+    }
+
+    private func loadMTUAndLanBypass() -> (mtu: Int, lanBypass: Bool) {
+        guard let b64 = try? String(contentsOf: AppConstants.settingsB64URL, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              let raw = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            return (1350, true)
+        }
+        let mtu = max(1280, min(9000, (obj["mtu"] as? Int) ?? Int(obj["mtu"] as? String ?? "") ?? 1350))
+        let lanBypass = (obj["lan_bypass"] as? Bool) ?? true
+        return (mtu, lanBypass)
     }
 
     func startOrRestartAndAwait(timeoutSeconds: Double = 8.0) async -> (ok: Bool, error: String?) {
